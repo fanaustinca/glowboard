@@ -7,7 +7,9 @@ import { homeView, sectionOf, SECTIONS } from './home.js';
 import { plannerView } from './planner.js';
 import { dashboardView, toolView, loginView, judgeView, teamView, adminView, scheduleView, eventView, promptDefaultPasswords } from './views.js';
 import { hasRole, scoringEvents, canScore, ROLE_LABEL } from './store.js';
-import { esc, toast, applyTheme, toggleTheme } from './ui.js';
+import { esc, toast, applyTheme, toggleTheme, modal } from './ui.js';
+import { initI18n, LANGS, lang, setLang } from './i18n.js';
+const i18nReady = initI18n().catch(() => {});
 import { SEASON } from './missions.js';
 
 // roles: names of roles, or pseudo-roles: 'host' = host of ≥1 event (a modifier, so coaches/judges can be hosts too),
@@ -55,6 +57,12 @@ function syncWatches(key) {
 let store, data = { teams: [], scores: [], events: [], eventHosts: [], eventJudges: [] }, current = null, ctx;
 
 async function boot() {
+  await i18nReady;
+  document.getElementById('langcode').textContent = lang().toUpperCase();
+  document.getElementById('langbtn').addEventListener('click', () => {
+    const d = modal(`<div class="langs" role="list">${LANGS.map((l) => `<button type="button" class="btn ${l.code === lang() ? 'primary' : ''}" data-lang="${l.code}" lang="${l.code}" translate="no" ${l.code === lang() ? 'aria-current="true"' : ''}>${esc(l.name)}</button>`).join('')}</div>`, { title: 'Language' });
+    d.addEventListener('click', (e) => { const b = e.target.closest('[data-lang]'); if (b && b.dataset.lang !== lang()) setLang(b.dataset.lang); });
+  });
   try { store = await createStore(); } catch (e) {
     main.innerHTML = `<section class="card narrow"><h1>Can’t reach Firebase</h1><p class="muted">${esc(e.message)}. Check js/firebase-config.js and your connection.</p></section>`;
     return;

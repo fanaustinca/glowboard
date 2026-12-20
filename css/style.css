@@ -510,3 +510,4 @@ body.bs-open { overflow: hidden; }
 @media (min-width: 1400px) { main, .top-in { max-width: min(1720px, 92vw); } .home { grid-template-columns: minmax(280px, 22%) minmax(0, 1fr); } }
 @media (min-width: 1900px) { html { font-size: 17px; } }
 @media (min-width: 2300px) { html { font-size: 19px; } .tools:not(.mini) { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); } }
+@media (max-width: 400px) { .langbtn #langcode { display: none; } }

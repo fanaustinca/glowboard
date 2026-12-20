@@ -198,7 +198,7 @@ export function helpView(root, ctx) {
     if (nsig === sig) return; // data refreshes must not wipe a message being typed
     sig = nsig; stops.forEach((f) => f()); stops = [];
     root.querySelector('#help-top').innerHTML = `
-      ${u ? `<p class="muted help-you">Signed in as <b>${esc(u.name || u.email || '')}</b> · ${esc(ROLE_LABEL[u.role] || u.role)}${u.host && u.role !== 'host' ? ' · event host' : ''}${coachTeamIds(u).length && u.role !== 'coach' ? ' · coach' : ''}. This page only covers what you can do.</p>` : ''}
+      ${u ? `<p class="muted help-you">Signed in as <b>${esc(u.name || u.email || '')}</b> · ${esc([ROLE_LABEL[u.role] || u.role, u.host && u.role !== 'host' ? 'event host' : '', coachTeamIds(u).length && u.role !== 'coach' ? 'coach' : ''].filter(Boolean).join(' · '))}. This page only covers what you can do.</p>` : ''}
       <div class="help">${helpSections(u, ctx.scoringEvents()).join('')}</div>`;
     root.querySelector('#help-chat').innerHTML = ''; root.querySelector('#help-inbox').innerHTML = '';
     if (u?.role === 'admin') stops.push(mountInbox(root.querySelector('#help-inbox'), ctx.store));
