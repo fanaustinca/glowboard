@@ -389,5 +389,26 @@ ok('the pro coach now coaches t3 and t7 at once');
     ok('public registration: anyone registers a new flagged team once; the coach email stays private; only a host/admin can verify it');
   }
 }
+// Run planner: team-scoped plans; any team member edits; only a coach marks the chosen plan; one vote per member.
+{
+  const P = (o = {}) => ({ teamId: 't1', number: 1, name: 'Plan A', runs: [{ id: 'r1', name: 'Run 1', color: '#e03131', missions: [{ id: 'm01', state: { drone: true } }], strokes: ['100,200 150,260'] }], docks: { m13: 'mine', m14: 'city', m15: 'farm' }, extras: { equip: true, tokens: 6 }, createdBy: 'u-mem', byName: 'M', createdAt: 1, updatedAt: 1, updatedBy: 'u-mem', chosen: false, ...o });
+  await assertSucceeds(setDoc(doc(mem, 'plans/pl1'), P()));
+  await assertFails(setDoc(doc(mem, 'plans/pl2'), P({ createdBy: 'u-coach' }))); await assertFails(setDoc(doc(mem, 'plans/pl3'), P({ chosen: true })));
+  await assertFails(setDoc(doc(coach2, 'plans/pl4'), P({ createdBy: 'u-coach2' }))); await assertFails(setDoc(doc(mem, 'plans/pl5'), P({ extra: 1 })));
+  await assertFails(setDoc(doc(mem, 'plans/pl6'), P({ name: '' }))); await assertFails(setDoc(doc(stranger, 'plans/pl7'), P({ createdBy: 'u-s' })));
+  await assertSucceeds(getDocs(query(collection(coach, 'plans'), where('teamId', '==', 't1')))); await assertFails(getDocs(query(collection(coach2, 'plans'), where('teamId', '==', 't1'))));
+  await assertFails(getDoc(doc(anon, 'plans/pl1'))); await assertFails(getDocs(collection(mem, 'plans')));
+  await assertSucceeds(updateDoc(doc(coach, 'plans/pl1'), { name: 'Plan A (coach edit)', updatedBy: 'u-coach' }));
+  await assertFails(updateDoc(doc(mem, 'plans/pl1'), { chosen: true })); await assertSucceeds(updateDoc(doc(coach, 'plans/pl1'), { chosen: true }));
+  await assertFails(updateDoc(doc(mem, 'plans/pl1'), { teamId: 't2' })); await assertFails(updateDoc(doc(mem, 'plans/pl1'), { createdBy: 'u-coach' }));
+  await assertSucceeds(setDoc(doc(coach, 'plans/pl8'), P({ createdBy: 'u-coach', byName: 'C' })));
+  await assertFails(deleteDoc(doc(mem, 'plans/pl8'))); await assertSucceeds(deleteDoc(doc(coach, 'plans/pl1')));
+  const V = (uid, planId = 'pl8', o = {}) => ({ teamId: 't1', planId, uid, name: 'x', at: 1, ...o });
+  await assertSucceeds(setDoc(doc(mem, 'planVotes/t1__u-mem'), V('u-mem'))); await assertSucceeds(setDoc(doc(mem, 'planVotes/t1__u-mem'), V('u-mem', 'pl9')));
+  await assertFails(setDoc(doc(mem, 'planVotes/t1__u-coach'), V('u-coach'))); await assertFails(setDoc(doc(mem, 'planVotes/t1__u-mem2'), V('u-mem')));
+  await assertFails(setDoc(doc(coach2, 'planVotes/t1__u-coach2'), V('u-coach2'))); await assertFails(setDoc(doc(mem, 'planVotes/t1__u-mem'), V('u-mem', 'pl8', { extra: 1 })));
+  await assertSucceeds(getDocs(query(collection(coach, 'planVotes'), where('teamId', '==', 't1')))); await assertSucceeds(deleteDoc(doc(mem, 'planVotes/t1__u-mem')));
+  ok('run planner: team-only plans, any member edits, only coaches mark the chosen plan or delete others\' plans, one vote per member');
+}
 await env.cleanup();
 console.log(`\n${passed} emulator checks passed`);

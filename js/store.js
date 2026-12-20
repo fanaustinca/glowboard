@@ -77,6 +77,15 @@ export const eventBoards = (ev, teams, scores) => {
     rows: standings(evTeams.filter((t) => teamEdition(t) === ed), scores.filter((x) => x.eventId === ev?.id && editionOf(x) === ed), ed),
   }));
 };
+// Run planner: a team's plans (several, for brainstorming) and one vote per team member (planVotes/{teamId}__{uid}).
+export const PLAN_KEYS = ['teamId', 'number', 'name', 'runs', 'docks', 'extras', 'createdBy', 'byName', 'createdAt', 'updatedAt', 'updatedBy', 'chosen'];
+export const PLAN_LIMITS = { runs: 12, missions: 20, strokes: 24, points: 400, name: 60 };
+export const voteId = (teamId, uid) => `${teamId}__${uid}`;
+export function validPlan(d) {
+  return Boolean(d) && typeof d.teamId === 'string' && typeof d.name === 'string' && d.name.trim().length > 0 && d.name.length <= PLAN_LIMITS.name
+    && Array.isArray(d.runs) && d.runs.length <= PLAN_LIMITS.runs && Object.keys(d).every((k) => PLAN_KEYS.includes(k) || k === 'id')
+    && (d.chosen === undefined || typeof d.chosen === 'boolean');
+}
 export const validEditions = (e) => Array.isArray(e) && e.length >= 1 && e.length <= 2 && e.every((x) => EDITION_IDS.includes(x));
 
 const err = (code, message) => Object.assign(new Error(message || code), { code });
@@ -94,7 +103,7 @@ function checkRegistration(f = {}) {
   return { number, name, coachEmail, edition: f.edition === 'future' ? 'future' : 'founders' };
 }
 
-const COLS = ['teams', 'registrations', 'events', 'eventHosts', 'eventJudges', 'teamSecrets', 'teamMembers', 'roster', 'scores', 'signatures', 'practice', 'access'];
+const COLS = ['teams', 'registrations', 'events', 'eventHosts', 'eventJudges', 'teamSecrets', 'teamMembers', 'roster', 'scores', 'signatures', 'practice', 'access', 'plans', 'planVotes'];
 
 function mulberry(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -331,7 +340,7 @@ class DemoStore {
       if (col === 'eventJudges') rows = this.isAdmin(u) ? rows : rows.filter((r) => u && (r.emails || []).includes(u.email));
       if (col === 'eventHosts') rows = this.isAdmin(u) ? rows : (u?.host ? rows.filter((r) => (r.emails || []).includes(u.email)) : []);
       if (col === 'access') rows = this.isAdmin(u) ? rows : rows.filter((r) => u?.host && r.role === 'judge' && r.addedBy === u.email);
-      if (col === 'practice') rows = this.isAdmin(u) ? rows : rows.filter((r) => this.onTeam(u, r.teamId));
+      if (col === 'practice' || col === 'plans' || col === 'planVotes') rows = this.isAdmin(u) ? rows : rows.filter((r) => this.onTeam(u, r.teamId));
       cb(rows.map((r) => ({ ...r })));
     };
     this.listeners.add(run);
@@ -394,6 +403,15 @@ class DemoStore {
       if (!this.onTeam(u, data.teamId) || !(Number.isInteger(data.total) && data.total >= 0 && data.total <= 5000) || !(data.edition === undefined || EDITION_IDS.includes(data.edition))) throw denied();
       if (ex) { if (!this.onTeam(u, ex.teamId) || data.teamId !== ex.teamId || data.uid !== ex.uid || data.createdAt !== ex.createdAt) throw denied(); }
       else if (data.uid !== u.uid) throw denied();
+    } else if (col === 'plans') {
+      if (!validPlan(data)) throw err('invalid', 'A plan needs a name (up to 60 characters) and at most 12 runs.');
+      if (ex) {
+        if (!(this.isAdmin(u) || this.onTeam(u, ex.teamId)) || data.teamId !== ex.teamId || data.createdBy !== ex.createdBy) throw denied();
+        if (Boolean(data.chosen) !== Boolean(ex.chosen) && !(this.isAdmin(u) || this.coachOf(u, ex.teamId))) throw denied('Only a coach can mark the chosen plan.');
+      } else if (!this.onTeam(u, data.teamId) || data.createdBy !== u.uid || data.chosen) throw denied();
+    } else if (col === 'planVotes') {
+      if (!this.onTeam(u, data.teamId) || id !== voteId(data.teamId, u.uid) || data.uid !== u.uid || typeof data.planId !== 'string'
+        || !Object.keys(data).every((k) => ['teamId', 'planId', 'uid', 'name', 'at'].includes(k))) throw denied();
     } else throw denied();
     this.db[col][id] = { ...data, id };
     this.persist(); this.emit();
@@ -445,6 +463,10 @@ class DemoStore {
       if (!(this.isAdmin(u) || this.onTeam(u, row?.teamId))) throw denied();
     } else if (col === 'teams') {
       if (!(this.isAdmin(u) || (this.isHost(u) && row?.createdBy === u.email))) throw denied();
+    } else if (col === 'plans') {
+      if (!(this.isAdmin(u) || this.coachOf(u, row?.teamId) || (this.onTeam(u, row?.teamId) && row.createdBy === u.uid))) throw denied('Only the person who made this plan or a coach can delete it.');
+    } else if (col === 'planVotes') {
+      if (!(this.isAdmin(u) || this.coachOf(u, row?.teamId) || (u && row?.uid === u.uid))) throw denied();
     } else if (col === 'registrations') this.need(this.isAdmin);
     else if (col === 'teamMembers') {
       if (!(this.isAdmin(u) || this.coachOf(u, row?.teamId) || (u && row?.uid === u.uid))) throw denied();
@@ -782,6 +804,10 @@ class FirebaseStore {
     if (col === 'eventJudges') { // admins see every list; everyone else only the events they referee
       if (u?.role === 'admin') { /* all */ } else if (u?.email) q = fs.query(q, fs.where('emails', 'array-contains', u.email));
       else { cb([]); return () => {}; }
+    }
+    if (col === 'plans' || col === 'planVotes') { // the active team's plans and votes
+      if (!u?.teamId) { cb([]); return () => {}; }
+      q = fs.query(q, fs.where('teamId', '==', u.teamId));
     }
     if (col === 'practice') { // the active team's runs (admins: every team's)
       if (u?.teamId) q = fs.query(q, fs.where('teamId', '==', u.teamId));

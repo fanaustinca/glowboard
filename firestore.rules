@@ -334,6 +334,36 @@ service cloud.firestore {
         && validTotal(request.resource.data.total);
     }
 
+    // Run planner: a team brainstorms several plans (runs of missions + paths drawn on the mat). Anyone on the team
+    // (roster or team password) reads, makes and edits them; only a coach (or admin) marks one as the chosen plan;
+    // only the person who made a plan, a coach or an admin deletes it.
+    function validPlan(d) {
+      return d.teamId is string && d.name is string && d.name.size() > 0 && d.name.size() <= 60
+        && d.runs is list && d.runs.size() <= 12
+        && d.keys().hasOnly(['teamId', 'number', 'name', 'runs', 'docks', 'extras', 'createdBy', 'byName', 'createdAt', 'updatedAt', 'updatedBy', 'chosen'])
+        && d.get('chosen', false) is bool;
+    }
+    match /plans/{planId} {
+      allow read: if isAdmin() || onTeam(resource.data.teamId);
+      allow create: if onTeam(request.resource.data.teamId) && validPlan(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid && request.resource.data.get('chosen', false) == false;
+      allow update: if (isAdmin() || onTeam(resource.data.teamId)) && validPlan(request.resource.data)
+        && request.resource.data.teamId == resource.data.teamId && request.resource.data.createdBy == resource.data.createdBy
+        && (request.resource.data.get('chosen', false) == resource.data.get('chosen', false) || isAdmin() || coachOf(resource.data.teamId));
+      allow delete: if isAdmin() || coachOf(resource.data.teamId)
+        || (onTeam(resource.data.teamId) && resource.data.createdBy == request.auth.uid);
+    }
+    // One vote per team member: planVotes/{teamId}__{uid}. Voting again replaces the old vote.
+    match /planVotes/{vid} {
+      allow read: if isAdmin() || onTeam(resource.data.teamId);
+      allow create, update: if onTeam(request.resource.data.teamId)
+        && vid == request.resource.data.teamId + '__' + request.auth.uid
+        && request.resource.data.uid == request.auth.uid && request.resource.data.planId is string
+        && request.resource.data.keys().hasOnly(['teamId', 'planId', 'uid', 'name', 'at']);
+      allow delete: if isAdmin() || coachOf(resource.data.teamId)
+        || (request.auth != null && resource.data.uid == request.auth.uid);
+    }
+
     // ── Live help chat ─────────────────────────────────────────────────────────────────────────
     // Any signed-in user (Google or team password) can ask for help; guests are pointed at an email address. A conversation lives at helpThreads/{threadId}; the id is a long random
     // string kept in the asker's browser, so only they (and admins) can find it: `get` is open, `list` is admin-only.

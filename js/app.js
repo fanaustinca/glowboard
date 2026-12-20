@@ -3,6 +3,8 @@ import { timerView } from './timer.js';
 import { helpView } from './help.js';
 import { sampleView } from './sample.js';
 import { resourcesView } from './resources.js';
+import { homeView, sectionOf, SECTIONS } from './home.js';
+import { plannerView } from './planner.js';
 import { dashboardView, toolView, loginView, judgeView, teamView, adminView, scheduleView, eventView, promptDefaultPasswords } from './views.js';
 import { hasRole, scoringEvents, canScore, ROLE_LABEL } from './store.js';
 import { esc, toast, applyTheme, toggleTheme } from './ui.js';
@@ -11,33 +13,33 @@ import { SEASON } from './missions.js';
 // roles: names of roles, or pseudo-roles: 'host' = host of ≥1 event (a modifier, so coaches/judges can be hosts too),
 // 'team' = on at least one team, 'signedin' = anyone signed in.
 const ROUTES = {
-  '': { view: dashboardView, label: 'Standings', short: 'Scores', icon: '🏆', roles: null, nav: true },
-  schedule: { view: scheduleView, label: 'Schedule', icon: '🗓️', roles: null, nav: true },
-  tool: { view: toolView, label: 'Scoring tool', short: 'Tool', icon: '🧮', roles: null, nav: true },
-  timer: { view: timerView, label: 'Timer', icon: '⏱️', roles: null, nav: true },
-  judge: { view: judgeView, label: 'Referee', icon: '📝', roles: ['scorer'], nav: true },
-  // practice / stats / analytics used to be separate pages: they now live inside the Teams page
-  practice: { view: teamView, label: 'Teams', roles: ['signedin'], nav: false },
-  stats: { view: teamView, label: 'Teams', roles: ['signedin'], nav: false },
-  analytics: { view: teamView, label: 'Teams', roles: ['signedin'], nav: false },
-  team: { view: teamView, label: 'Teams', icon: '👥', roles: null, nav: true },
-  event: { view: eventView, label: 'Event', icon: '🎪', roles: ['host', 'admin'], nav: true },
-  admin: { view: adminView, label: 'Admin', icon: '⚙️', roles: ['admin'], nav: true },
-  sample: { view: sampleView, label: 'Sample team', short: 'Sample', icon: '🧪', roles: null, nav: true },
-  resources: { view: resourcesView, label: 'Resources', icon: '📚', roles: null, nav: true },
-  help: { view: helpView, label: 'Help', icon: '❓', roles: null, nav: true },
-  login: { view: loginView, label: 'Sign in', roles: null, nav: false },
+  '': { view: homeView, label: 'Home', icon: '🏠', roles: null },
+  practice: { view: (el, c) => homeView(el, c, { section: 'practice' }), label: 'Practice', icon: SECTIONS.practice.icon, roles: null },
+  matchday: { view: (el, c) => homeView(el, c, { section: 'matchday' }), label: 'Match day', icon: SECTIONS.matchday.icon, roles: null },
+  learn: { view: (el, c) => homeView(el, c, { section: 'learn' }), label: 'Learn', icon: SECTIONS.learn.icon, roles: null },
+  scores: { view: dashboardView, label: 'Standings', roles: null },
+  schedule: { view: scheduleView, label: 'Schedule', roles: null },
+  planner: { view: plannerView, label: 'Run planner', roles: null },
+  tool: { view: toolView, label: 'Scoring tool', roles: null },
+  timer: { view: timerView, label: 'Timer', roles: null },
+  judge: { view: judgeView, label: 'Referee', roles: ['scorer'] },
+  team: { view: teamView, label: 'Teams', roles: ['signedin'] },
+  event: { view: eventView, label: 'Event', roles: ['host', 'admin'] },
+  admin: { view: adminView, label: 'Admin', roles: ['admin'] },
+  sample: { view: sampleView, label: 'Sample team', roles: null },
+  resources: { view: resourcesView, label: 'Resources', roles: null },
+  help: { view: helpView, label: 'Help', roles: null },
+  login: { view: loginView, label: 'Sign in', roles: null },
 };
+// The menu: Home plus the three things people come to do. Every page belongs to one of them.
+const NAV = ['', 'practice', 'matchday', 'learn'];
 const scorer = (u) => canScore(u, scoringEvents(u, data.events, data.eventHosts, data.eventJudges));
-const allowed = (r, u) => !r.roles || (u && r.roles.some((x) => (x === 'scorer' ? scorer(u) : hasRole(u, x))));
-const phone = matchMedia('(max-width: 719px)');
-const MAX_TABS = 5; // bottom tabs on a phone; anything beyond goes under "More"
 
 const main = document.getElementById('main');
 // Live lists (teams, events, scores) refresh once a minute and only while a page that shows them is open. Every page gets
 // teams and events once; the live pages poll all three; the Teams page loads the official scores once and then leaves them alone.
-const LIVE = new Set(['', 'schedule', 'judge', 'event', 'admin']);
-const SCORES_ONCE = new Set(['team', 'practice', 'stats', 'analytics']);
+const LIVE = new Set(['', 'matchday', 'scores', 'schedule', 'judge', 'event', 'admin']);
+const SCORES_ONCE = new Set(['team', 'practice', 'learn']);
 let watching = {};
 function syncWatches(key) {
   const live = LIVE.has(key);
@@ -62,6 +64,7 @@ async function boot() {
     eventJudges: () => data.eventJudges,
     scoringEvents: () => scoringEvents(store.user, data.events, data.eventHosts, data.eventJudges),
     user: () => store.user, go: (h) => { location.hash = h; }, afterLogin: '#/',
+    canScore: () => scorer(store.user),
     logEvent: (name, params) => store.logEvent?.(name, params),
   };
   watching = {};
@@ -105,45 +108,24 @@ function refresh() { current?.update?.(); }
 
 function renderChrome() {
   const u = store.user;
-  const links = Object.entries(ROUTES).filter(([, r]) => r.nav && allowed(r, u));
   const hash = (location.hash.replace(/^#\/?/, '') || '').split('?')[0];
-  const link = ([k, r]) => `<a href="#/${k}" ${hash === k ? 'aria-current="page"' : ''}><span class="ni" aria-hidden="true">${r.icon || ''}</span><span class="nl"${r.short ? ` data-short="${esc(r.short)}"` : ''}>${esc(r.label)}</span></a>`;
-  const nav = document.getElementById('nav');
-  // `count` = how many buttons the bar gets; when there are more links than that, the last button is "More".
-  const draw = (count) => {
-    if (links.length <= count) { nav.innerHTML = links.map(link).join(''); return; }
-    const shown = links.slice(0, count - 1), more = links.slice(count - 1);
-    const moreActive = more.some(([k]) => k === hash);
-    nav.innerHTML = shown.map(link).join('')
-      + `<button type="button" id="nav-more" class="more ${moreActive ? 'on' : ''}" aria-haspopup="true" aria-expanded="false" aria-controls="nav-sheet"><span class="ni" aria-hidden="true">⋯</span><span class="nl">More</span></button>`
-      + `<div id="nav-sheet" class="nav-sheet" hidden>${more.map(link).join('')}</div>`;
-    const btn = nav.querySelector('#nav-more'), sheet = nav.querySelector('#nav-sheet');
-    btn.addEventListener('click', (e) => { e.stopPropagation(); sheet.hidden = !sheet.hidden; btn.setAttribute('aria-expanded', String(!sheet.hidden)); });
-    sheet.addEventListener('click', () => { sheet.hidden = true; });
-  };
-  const desktop = !phone.matches;
-  draw(desktop ? links.length : MAX_TABS);
+  const here = hash === '' ? '' : sectionOf(hash);
+  document.getElementById('nav').innerHTML = NAV.map((k) => {
+    const r = ROUTES[k];
+    return `<a href="#/${k}" ${here === k ? 'aria-current="page"' : ''}><span class="ni" aria-hidden="true">${r.icon}</span><span class="nl">${esc(r.label)}</span></a>`;
+  }).join('');
   document.getElementById('who').innerHTML = u
     ? `<span class="user"><b>${esc(u.name)}</b><span class="badge">${esc(ROLE_LABEL[u.role] || u.role)}${u.host && u.role !== 'host' ? ' · host' : ''}${u.viaPassword ? ' · password' : ''}${u.role !== 'coach' && u.teams?.some((t) => t.role === 'coach') ? ' · coach' : ''}</span></span>`
     : '<a class="btn primary small" id="signin-link" href="#/login">Sign in</a>';
   document.getElementById('signout').hidden = !u;
   document.getElementById('modebar').hidden = store.mode !== 'demo';
-  if (desktop) { // show everything that fits the header; the rest goes under "More"
-    const bar = document.querySelector('.top-in');
-    let n = links.length;
-    while (n > 3 && bar.scrollWidth > bar.clientWidth + 1) draw(--n);
-  }
 }
-let resizeTimer;
-window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => store && renderChrome(), 150); });
-document.addEventListener('click', () => { const sh = document.getElementById('nav-sheet'); if (sh) { sh.hidden = true; document.getElementById('nav-more')?.setAttribute('aria-expanded', 'false'); } });
-phone.addEventListener?.('change', () => store && renderChrome());
 
 function route() {
   current?.destroy?.();
   const key = (location.hash.replace(/^#\/?/, '') || '').split('?')[0];
   const r = ROUTES[key] || ROUTES[''];
-  if (key && !ROUTES[key]) ctx.go('#/');
+  if (key && !ROUTES[key]) { ctx.go('#/'); return; }
   syncWatches(ROUTES[key] ? key : '');
   main.innerHTML = '';
   const el = document.createElement('div'); el.className = 'page'; main.append(el);
@@ -151,7 +133,7 @@ function route() {
   renderChrome();
   window.scrollTo(0, 0);
   main.focus({ preventScroll: true });
-  document.title = `${r.label === 'Standings' ? 'Live standings' : r.label} · GlowBoard`;
+  document.title = `${key === '' ? 'Live FLL scoring' : r.label === 'Standings' ? 'Live standings' : r.label} · GlowBoard`;
   store.logEvent?.('page_view', {
     page_title: document.title,
     page_location: location.href,

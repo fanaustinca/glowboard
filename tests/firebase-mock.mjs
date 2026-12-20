@@ -33,7 +33,12 @@ const fbState = () => page.evaluate(() => ({ docs: globalThis.__fb.docs, log: gl
 
 console.log('firebase (mocked SDK)');
 const google = (uid, email) => page.evaluate((g) => { globalThis.__fb.google = g; }, uid ? { uid, email } : null);
-const nav = () => page.$$eval('#nav a .nl', (a) => a.map((x) => x.textContent));
+const BASE_TOOLS = ['Run planner', 'Scoring tool', 'My team', 'Sample team', 'Standings', 'Schedule', 'Match timer'], LEARN_TOOLS = ['Help', 'Rulebooks & resources'];
+const GUEST_TOOLS = ['Run planner', 'Scoring tool', 'Join or register a team', 'Sample team', 'Standings', 'Schedule', 'Match timer', 'Referee', 'Run event', ...LEARN_TOOLS];
+const T = (...staff) => [...BASE_TOOLS, ...staff, ...LEARN_TOOLS]; // the tools a signed-in person sees across Practice, Match day and Learn
+// what someone can reach: every tool listed on the home page's three sections (then back to where we were)
+const nav = async () => { const back = await page.evaluate(() => location.hash); const out = []; for (const sec of ['practice', 'matchday', 'learn']) { await page.evaluate((x) => { location.hash = '#/' + x; }, sec); await w(150); out.push(...await page.$$eval('.home-main .tools:not(.mini) .tool b', (a) => a.map((x) => x.textContent))); } await page.evaluate((h) => { location.hash = h || '#/'; }, back); await w(250); return out; };
+const bar = () => page.$$eval('#nav a .nl', (a) => a.map((x) => x.textContent));
 const signIn = async (uid, email) => { await hash('login'); await google(uid, email); await tap(page, '#lg-google'); await w(600); };
 const signOut = async () => { await tap(page, '#signout'); await w(400); };
 const draw = async () => {
@@ -41,7 +46,7 @@ const draw = async () => {
   const b = await (await page.$('#sc-sig')).boundingBox();
   await page.mouse.move(b.x + 20, b.y + 40); await page.mouse.down(); for (let i = 0; i < 8; i++) await page.mouse.move(b.x + 20 + i * 20, b.y + 40 + i * 5); await page.mouse.up();
 };
-await page.goto(base, { waitUntil: 'networkidle0' });
+await page.goto(base + '#/scores', { waitUntil: 'networkidle0' });
 await page.waitForSelector('.standings .row', { timeout: 5000 }).catch(async (e) => { console.log('ERRORS', errors, await page.$eval('main', (m) => m.textContent.slice(0, 300))); throw e; });
 assert.equal(await page.$eval('#modebar', (e) => getComputedStyle(e).display), 'none'); ok('configured → no demo banner; public standings render from Firestore without login');
 assert.equal((await page.$$('.standings .row')).length, 2);
@@ -60,7 +65,7 @@ ok('login page offers Google sign-in only (no username/password)');
 // stranger: authenticates with Google but is not on the access list → rejected and signed back out
 await google('uid-ghost', 'Ghost@Gmail.com'); await tap(page, '#lg-google'); await w(600);
 assert.match(await page.$eval('#lg-err', (e) => e.textContent), /ghost@gmail\.com isn’t on the access list/);
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']); assert.equal(await page.$eval('#signout', (e) => getComputedStyle(e).display), 'none'); ok('a Google account that is not on the access list is rejected (and gets no privileges)');
+assert.deepEqual(await bar(), ['Home', 'Practice', 'Match day', 'Learn']); assert.ok(await page.$('#signin-link'), 'still signed out'); assert.equal(await page.$eval('#signout', (e) => getComputedStyle(e).display), 'none'); ok('a Google account that is not on the access list is rejected (and gets no privileges)');
 assert.ok((await fbState()).log.some((l) => l[0] === 'googlePopup' && l[1] === true)); ok('uses the Google provider popup');
 assert.match(await page.$eval('#lg-err', (e) => e.textContent), /Document ID exactly “ghost@gmail\.com”/); ok('the not-listed message tells the first admin the exact Firestore document ID to create (lowercased)');
 // rules not published → Firestore refuses the lookup: say THAT, not "not on the list"
@@ -82,11 +87,11 @@ await joinTeam('1', '123456'); assert.match(await page.$eval('#lg-err', (e) => e
 await page.evaluate(() => { globalThis.__fb.anonDisabled = false; }); ok('if Anonymous sign-in is switched off in Firebase, team-password sign-in says exactly what to enable (no raw “admin-restricted-operation”)');
 await joinTeam('1', '000000'); assert.match(await page.$eval('#lg-err', (e) => e.textContent), /team number and password don’t match/);
 await joinTeam('99', '123456'); assert.match(await page.$eval('#lg-err', (e) => e.textContent), /don’t match/);
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']); assert.equal(Object.keys((await fbState()).docs.teamMembers).length, 0, 'failed attempts leave nothing behind');
+assert.deepEqual(await bar(), ['Home', 'Practice', 'Match day', 'Learn']); assert.ok(await page.$('#signin-link'), 'still signed out'); assert.equal(Object.keys((await fbState()).docs.teamMembers).length, 0, 'failed attempts leave nothing behind');
 ok('a wrong team number or password is rejected (and signed back out)');
 await joinTeam('1', '123456', 'Sam');
 assert.equal(await page.evaluate(() => location.hash), '#/team');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']); assert.match(await page.$eval('#who', (e) => e.textContent), /Sam[\s\S]*password/i);
+assert.deepEqual(await nav(), T()); assert.match(await page.$eval('#who', (e) => e.textContent), /Sam[\s\S]*password/i);
 ok('the right password signs in as a team member: Practice, Stats, Team — nothing else');
 await tap(page, '#td-practice'); await page.waitForSelector('#sc-equip'); await tap(page, '#sc-equip'); await tap(page, '#sc-submit'); await page.waitForSelector('.toast.ok');
 const mr = Object.values((await fbState()).docs.practice).find((r) => r.by === 'Sam');
@@ -96,18 +101,18 @@ for (const [h, re] of [['judge', /Referees only/], ['admin', /Admins only/], ['e
 ok('Judge / Admin / Event pages are closed to password members');
 // the coach changes the team password → the old session is signed out on its next read
 await page.evaluate(() => { globalThis.__fb.docs.teamSecrets.t1.password = '246810'; globalThis.__fb.expirePractice = true; });
-await hash('stats'); await w(500);
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']); await hash('login');
+await hash('team?tab=stats'); await w(500);
+assert.ok(await page.$('#signin-link'), 'the old password session is signed out'); await hash('login');
 assert.match(await page.$eval('#lg-err', (e) => e.textContent), /team password for #1 was changed or turned off/); ok('changing the team password signs old password sessions out, with a clear message');
 await page.evaluate(() => { globalThis.__fb.expirePractice = false; });
 await joinTeam('1', '123456'); assert.match(await page.$eval('#lg-err', (e) => e.textContent), /don’t match/);
-await joinTeam('1', '246810', 'Sam again'); assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']); ok('the old password stops working; the new one works');
+await joinTeam('1', '246810', 'Sam again'); assert.deepEqual(await nav(), T()); ok('the old password stops working; the new one works');
 await signOut(); assert.equal(Object.keys((await fbState()).docs.teamMembers).length, 0); ok('signing out removes the password session');
 await page.evaluate(() => { globalThis.__fb.docs.teamSecrets.t1.password = '123456'; });
 
 // judge
 await signIn('uid-judge', 'judge@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Sample team', 'Resources', 'Help']); ok('judge on the access list gets Judge (+ the Teams tab every signed-in person has)');
+assert.deepEqual(await nav(), T('Referee')); ok('judge on the access list gets Judge (+ the Teams tab every signed-in person has)');
 await hash('judge');
 assert.equal(await page.$eval('#sc-event [aria-checked=true]', (e) => e.dataset.ev), 'ev1', 'live event preselected');
 await page.select('#sc-team', 't1');
@@ -123,7 +128,7 @@ assert.equal('signature' in sc1, false, 'signature image is NOT stored on the pu
 assert.ok(st.docs.signatures.ev1_t1_R1.signature.startsWith('data:image/png'), 'signature stored separately');
 assert.ok(st.log.some((l) => l[0] === 'commit' && l[1] === 'scores/ev1_t1_R1,signatures/ev1_t1_R1'), 'written atomically in one batch');
 ok('official score + signature written atomically (event-scoped id); signature kept off the public doc');
-await hash(''); assert.match(await page.$eval('.standings', (e) => e.textContent), /100/); ok('public dashboard updates from the Firestore snapshot');
+await hash('scores'); assert.match(await page.$eval('.standings', (e) => e.textContent), /100/); ok('public dashboard updates from the Firestore snapshot');
 
 await page.evaluate(() => { globalThis.__fb.rejectBatch = true; });
 await hash('judge'); await page.select('#sc-team', 't2'); await draw();
@@ -136,7 +141,7 @@ await signOut();
 
 // coach
 await signIn('uid-coach', 'coach@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']); ok('coach gets Practice, Team stats and My team');
+assert.deepEqual(await nav(), T()); ok('coach gets Practice, Team stats and My team');
 await hash('team');
 await page.$eval('#t-name', (e) => { e.value = ''; }); await page.type('#t-name', 'Alpha Prime'); await tap(page, '#t-rename button'); await w(300);
 assert.equal((await fbState()).docs.teams.t1.name, 'Alpha Prime'); assert.equal((await fbState()).docs.teams.t1.number, 1); ok('coach renames their team (only the name changes)');
@@ -152,7 +157,7 @@ await tap(page, '#t-pw'); await page.waitForSelector('dialog[open] #pw-code'); a
 assert.match(await page.$eval('#t-pwcount', (e) => e.textContent), /\(\d+\)/); ok('the coach can see the team password and who has joined with it');
 await page.type('#t-email', 'not-an-email'); await tap(page, '#t-add button'); await w(200);
 assert.match(await page.$eval('#t-err', (e) => e.textContent), /valid Google email/); ok('bad email is rejected');
-await hash('practice'); await page.$eval('#sc-equip', (e) => e.click()); await page.$eval('#sc-submit', (e) => e.click()); await page.waitForSelector('.toast.ok');
+await hash('team?tab=practice'); await page.$eval('#sc-equip', (e) => e.click()); await page.$eval('#sc-submit', (e) => e.click()); await page.waitForSelector('.toast.ok');
 st = await fbState(); const run = Object.values(st.docs.practice).find((r) => r.by === 'Coach C');
 assert.equal(run.teamId, 't1'); assert.equal(run.by, 'Coach C'); assert.equal(run.total, 70); ok('practice run is saved against the team');
 await hash('judge'); assert.match(await page.$eval('main', (e) => e.textContent), /Referees only/); ok('coach (not a referee) cannot open the judge page');
@@ -161,13 +166,13 @@ await signOut();
 // member
 await page.evaluate(() => { globalThis.__fb.google = { uid: 'uid-parent', email: 'parent@gmail.com' }; });
 await signIn('uid-parent', 'parent@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']); ok('a member added by their coach can sign in');
+assert.deepEqual(await nav(), T()); ok('a member added by their coach can sign in');
 await hash('team'); assert.equal(await page.$('#t-add'), null); assert.equal(await page.$('#t-rename'), null); ok('members cannot rename the team or add people (coach-only UI)');
 await signOut();
 
 // event host (assigned per event by an admin)
 await signIn('uid-host', 'host@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Event', 'Sample team', 'Resources', 'Help']); ok('event host gets Judge + Event (no Admin)');
+assert.deepEqual(await nav(), T('Referee', 'Run event')); ok('event host gets Judge + Event (no Admin)');
 await hash('admin'); assert.match(await page.$eval('main', (e) => e.textContent), /Admins only/); ok('host is blocked from the admin console');
 await hash('event');
 assert.match(await page.$eval('#ev', (e) => e.textContent), /Regional/);
@@ -196,7 +201,7 @@ await signOut();
 
 // admin
 await signIn('uid-boss', 'boss@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Event', 'Admin', 'Sample team', 'Resources', 'Help']); ok('admin sees Judge, Event and Admin');
+assert.deepEqual(await nav(), T('Referee', 'Run event', 'Admin')); ok('admin sees Judge, Event and Admin');
 await hash('admin');
 await page.type('#a-evn', 'State Finals'); await tap(page, '#a-ev button'); await w(300);
 assert.ok(Object.values((await fbState()).docs.events).some((e) => e.name === 'State Finals')); ok('admin adds an event');
@@ -234,18 +239,18 @@ st = await fbState(); assert.deepEqual(st.docs.eventHosts.ev1.emails, ['host@gma
 await tap(page, 'dialog [data-close]'); await w(200);
 await signOut();
 await signIn('uid-friend', 'friend@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Event', 'Admin', 'Sample team', 'Resources', 'Help']); ok('a newly granted admin can sign in with admin powers');
+assert.deepEqual(await nav(), T('Referee', 'Run event', 'Admin')); ok('a newly granted admin can sign in with admin powers');
 await signOut();
 
 // a coach who is also host of an event, adding a referee limited to that event
 await signIn('uid-coach', 'coach@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Event', 'Sample team', 'Resources', 'Help']); ok('coach + host: gets coach pages AND Judge/Event (7 links; phone shows 4 + More)');
-assert.equal(await page.$$eval('#nav > a', (a) => a.length), 4); assert.ok(await page.$('#nav-more')); ok('a phone shows four tabs and the rest under More');
+assert.deepEqual(await nav(), T('Referee', 'Run event')); ok('coach + host: gets coach pages AND Judge/Event (7 links; phone shows 4 + More)');
+assert.deepEqual(await bar(), ['Home', 'Practice', 'Match day', 'Learn']); assert.equal(await page.$('#nav-more'), null); ok('the menu is always Home, Practice, Match day and Learn — no More menu');
 
 
 
 
-await tap(page, '#nav a[href="#/event"]'); await w(300); assert.match(await page.$eval('#ev', (e) => e.textContent), /Regional/); ok('choosing an item opens the page and closes the menu');
+await hash('matchday'); await tap(page, '.tool[data-tool="event"]'); await w(300); assert.match(await page.$eval('#ev', (e) => e.textContent), /Regional/); ok('choosing an item opens the page and closes the menu');
 await page.type('#r-email', 'Referee@Gmail.com'); await page.type('#r-name', 'Ref Rae'); await tap(page, '#e-ref button'); await w(400);
 st = await fbState();
 assert.deepEqual({ ...st.docs.access['referee@gmail.com'], addedAt: 0 }, { role: 'judge', name: 'Ref Rae', addedBy: 'coach@gmail.com', addedAt: 0, eventIds: ['ev1'] });
@@ -259,11 +264,11 @@ assert.deepEqual(st.docs.eventJudges.ev1.emails, ['referee@gmail.com', 'parent@g
 ok('an existing team member can be made a referee of one event (their member role is untouched)');
 await signOut();
 await signIn('uid-parent', 'parent@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Sample team', 'Resources', 'Help']); await hash('judge');
+assert.deepEqual(await nav(), T('Referee')); await hash('judge');
 assert.deepEqual(await page.$$eval('#sc-event [data-ev]', (o) => o.map((x) => x.dataset.ev)), ['ev1']); ok('a member who is also a referee gets the Judge page for that event, keeps Practice/Stats/Team');
 await signOut();
 await signIn('uid-ref', 'referee@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Sample team', 'Resources', 'Help']); await hash('judge');
+assert.deepEqual(await nav(), T('Referee')); await hash('judge');
 assert.deepEqual(await page.$$eval('#sc-event [data-ev]', (o) => o.map((x) => x.dataset.ev)), ['ev1']); ok('the referee can score only their event (the other event is not offered)');
 await signOut();
 await signIn('uid-boss', 'boss@gmail.com'); await hash('admin');
@@ -285,7 +290,7 @@ await page.evaluate(() => {
   d.roster['t3__pro@gmail.com'] = undefined; delete d.roster['t3__pro@gmail.com'];
 });
 await signIn('uid-pro', 'pro@gmail.com');
-assert.deepEqual(await nav(), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']); await hash('team');
+assert.deepEqual(await nav(), T()); await hash('team');
 let rowsTxt = await page.$$eval('#tm-list .trow', (r) => r.map((x) => x.textContent.replace(/\s+/g, ' ')));
 assert.equal(rowsTxt.length, 2); assert.ok(rowsTxt.some((t) => /Beta/.test(t) && /Coach/.test(t) && /Active/.test(t))); assert.ok(rowsTxt.some((t) => /Alpha/.test(t) && /Member/.test(t)));
 ok('Teams tab lists every team you are on, with a role PER TEAM (coach of Beta, plain member of Alpha); the team you coach is active');
@@ -321,7 +326,7 @@ assert.equal((await page.$$('#t-colors input[type=color]')).length, 3); assert.e
 await page.$eval('#t-colors input[data-ci="0"]', (e) => { e.value = '#ff0000'; e.dispatchEvent(new Event('input', { bubbles: true })); });
 await tap(page, '#t-savecolors'); await w(400);
 assert.deepEqual((await fbState()).docs.teams.t2.colors, ['#ff0000', '#1a9e6b', '#1a9e6b']);
-await hash(''); assert.ok(await page.$('.standings .cdots i')); assert.equal(await page.$eval('.standings .cdots i', (e) => e.style.background), 'rgb(255, 0, 0)'); ok('colors are saved on the team and shown on the public standings');
+await hash('scores'); assert.ok(await page.$('.standings .cdots i')); assert.equal(await page.$eval('.standings .cdots i', (e) => e.style.background), 'rgb(255, 0, 0)'); ok('colors are saved on the team and shown on the public standings');
 // password switch (default ON; coach can turn off → joined members cut off)
 await signOut();
 await hash('login'); await joinTeam('2', '654321', 'Visitor');
@@ -375,7 +380,7 @@ await signOut();
     if (u.endsWith('/js/firebase-config.js')) return r.respond({ status: 200, contentType: 'text/javascript', body: `export const firebaseConfig={apiKey:'real-key',authDomain:'x.firebaseapp.com',projectId:'demo-proj',storageBucket:'x',messagingSenderId:'1',appId:'1',measurementId:'G-fail'};export const EMAIL_DOMAIN='myapp.com';export const FIREBASE_SDK_VERSION='10.12.2';export const isConfigured=()=>true;` });
     r.continue();
   });
-  await p2.goto(base, { waitUntil: 'networkidle0' });
+  await p2.goto(base + '#/scores', { waitUntil: 'networkidle0' });
   await p2.waitForSelector('.standings .row', { timeout: 5000 });
   assert.equal((await p2.$$('.standings .row')).length, 2);
   ok('failing Analytics request does not block app initialization or standings');

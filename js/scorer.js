@@ -7,7 +7,7 @@ import { esc, toast } from './ui.js';
 
 const sign = (n) => (n > 0 ? `+${n}` : `${n}`);
 
-function fieldHTML(m, f) {
+export function fieldHTML(m, f) {
   const base = `data-m="${m.id}" data-k="${f.key}"`;
   const note = f.note ? `<em class="note ${f.danger ? 'danger' : ''}">${esc(f.note)}</em>` : '';
   if (f.type === 'check') {

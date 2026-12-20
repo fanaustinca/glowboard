@@ -400,7 +400,7 @@ export function statsView(root, ctx, { onEdit = () => {}, readOnly = false } = {
 // with its number + password (remembered on this device, and linked to your Google account when you're signed in).
 export function teamView(root, ctx) {
   let u = ctx.user();
-  if (!u && /^#\/?(practice|stats|analytics)/.test(location.hash)) return gate(root, 'Sign in to see your teams — or join one with its team number and password.', ctx);
+  if (!u && /[?&]tab=/.test(location.hash)) return gate(root, 'Sign in to see your teams — or join one with its team number and password.', ctx);
   if (!u) { // the public side of the Teams tab: sign in, join or register all live on the Sign in page
     ctx.afterLogin = '#/team';
     root.innerHTML = `<h1 class="page-title">Teams</h1>
@@ -409,7 +409,7 @@ export function teamView(root, ctx) {
   }
   let people = [], joined = [], secret = null, colors = [], sig = '', panels = {};
   const hk = location.hash.replace(/^#\/?/, '').split('?');
-  let tab = { practice: 'practice', analytics: 'advanced' }[hk[0]] || 'stats';
+  let tab = { practice: 'practice', advanced: 'advanced', manage: 'manage' }[new URLSearchParams(hk[1] || '').get('tab')] || 'stats';
   let pendingEdit = new URLSearchParams(hk[1] || '').get('edit'); if (pendingEdit) tab = 'practice';
   const $ = (q) => root.querySelector(q);
   const run = async (fn) => { try { await fn(); } catch (x) { toast(x.message, 'err'); } };

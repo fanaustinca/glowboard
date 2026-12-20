@@ -51,8 +51,14 @@ async function newPage(vp) {
   page.ctx = ctx;
   return page;
 }
-const go = async (page, hash = '') => { await page.goto(base + (hash ? '#/' + hash : ''), { waitUntil: 'networkidle0' }); await page.waitForSelector('main .page > *'); };
-const goHash = async (page, hash) => { await page.evaluate((h) => { location.hash = '#/' + h; }, hash); await page.waitForSelector('main .page > *'); await new Promise((r) => setTimeout(r, 120)); if (hash === 'team') { await page.evaluate(() => document.getElementById('td-manage')?.click()); await new Promise((r) => setTimeout(r, 80)); } };
+// old page names → where those pages live now (the standings moved off the home page; practice/stats are tabs of Teams)
+const ALIAS = { '': 'scores', practice: 'team?tab=practice', stats: 'team?tab=stats', analytics: 'team?tab=advanced' };
+const go = async (page, hash = '') => { hash = ALIAS[hash] ?? hash; await page.goto(base + '#/' + hash, { waitUntil: 'networkidle0' }); await page.waitForSelector('main .page > *'); };
+const BASE_TOOLS = ['Run planner', 'Scoring tool', 'My team', 'Sample team', 'Standings', 'Schedule', 'Match timer'], LEARN_TOOLS = ['Help', 'Rulebooks & resources'];
+const GUEST_TOOLS = ['Run planner', 'Scoring tool', 'Join or register a team', 'Sample team', 'Standings', 'Schedule', 'Match timer', 'Referee', 'Run event', ...LEARN_TOOLS];
+const T = (...staff) => [...BASE_TOOLS, ...staff, ...LEARN_TOOLS]; // the tools a signed-in person sees across Practice, Match day and Learn
+const tools = async (page) => { const back = await page.evaluate(() => location.hash); const out = []; for (const sec of ['practice', 'matchday', 'learn']) { await page.evaluate((x) => { location.hash = '#/' + x; }, sec); await page.waitForSelector('.home-main .tools'); out.push(...await page.$$eval('.home-main .tools:not(.mini) .tool b', (a) => a.map((x) => x.textContent))); } await page.evaluate((h) => { location.hash = h || '#/'; }, back); await new Promise((r) => setTimeout(r, 200)); return out; };
+const goHash = async (page, hash) => { hash = ALIAS[hash] ?? hash; await page.evaluate((h) => { location.hash = '#/' + h; }, hash); await page.waitForSelector('main .page > *'); await new Promise((r) => setTimeout(r, 120)); if (hash === 'team') { await page.evaluate(() => document.getElementById('td-manage')?.click()); await new Promise((r) => setTimeout(r, 80)); } };
 const openTab = async (page, t) => { await page.evaluate((x) => document.getElementById('td-' + x)?.click(), t); await new Promise((r) => setTimeout(r, 200)); };
 async function login(page, email) { // demo mode simulates Google sign-in with one button per demo role
   await goHash(page, 'login');
@@ -76,7 +82,8 @@ const audit = (page) => page.evaluate(() => {
     if (r.right > vw + 1 || r.left < -1) out.offscreen.push(label(e) + ` [${Math.round(r.left)}..${Math.round(r.right)}]`);
   }
   for (const e of document.querySelectorAll('button, a[href], select, input:not([type=checkbox]), textarea, summary, [role=button]')) {
-    if (!visible(e) || e.disabled || e.classList.contains('skip')) continue;
+    // (mission markers on the planner's map are a shortcut: every mission can also be added from the run's list)
+    if (!visible(e) || e.disabled || e.classList.contains('skip') || e.closest('.pl-board')) continue;
     const r = e.getBoundingClientRect();
     if (r.height < 39.5 || r.width < 39.5) out.smallTargets.push(label(e) + ` ${Math.round(r.width)}x${Math.round(r.height)}`);
   }
@@ -118,6 +125,21 @@ for (const vp of VIEWPORTS) {
     const r = await page.$eval('dialog[open]', (d) => { const b = d.getBoundingClientRect(); return { l: b.left, r: b.right, w: innerWidth }; });
     assert.ok(r.l >= 0 && r.r <= r.w, 'dialog within viewport'); await shot(page, `${vp.name}-dialog`);
     await tap(page, 'dialog[open] [data-close]'); await page.waitForFunction(() => !document.querySelector('dialog'));
+  });
+  await check('home page (guest): Practice / Match day / Learn, popular shortcuts, no team pages', async () => {
+    await page.evaluate(() => { location.hash = '#/practice'; }); await page.waitForSelector('.home-secs'); // (not goHash: its 'practice' alias is the old practice page)
+    assert.deepEqual(await page.$$eval('.home-secs .sec b', (a) => a.map((x) => x.textContent)), ['Practice', 'Match day', 'Learn']);
+    assert.deepEqual(await page.$$eval('.home-pop .tool b', (a) => a.map((x) => x.textContent)), ['Run planner', 'Scoring tool', 'Standings', 'Match timer']);
+    assert.equal(await page.$('.tool[data-tool="team"]'), null, 'guests do not see team pages'); assert.ok(await page.$('.tool[data-tool="login"]'));
+    await assertLayout(page, 'home'); await shot(page, `${vp.name}-home`);
+    await goHash(page, 'matchday'); assert.equal(await page.$eval('.tool[data-tool="judge"]', (a) => a.getAttribute('href')), '#/login', 'staff tools send guests to sign in');
+    await assertLayout(page, 'home-matchday');
+  });
+  await check('run planner (guest, saved on this device)', async () => {
+    await goHash(page, 'planner'); await tap(page, '#pl-new'); await page.waitForSelector('#pl-svg [data-spot="m01"]');
+    await page.$eval('#pl-svg [data-spot="m08"]', (g) => g.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.equal(+(await text(page, '#pl-total')), 100, 'M08 (30) + equipment (20) + 6 tokens (50)');
+    await assertLayout(page, 'planner'); await shot(page, `${vp.name}-planner`);
   });
   await check('schedule page (public)', async () => { await goHash(page, 'schedule'); await assertLayout(page, 'schedule'); await shot(page, `${vp.name}-schedule`); });
   await check('login page', async () => { await goHash(page, 'login'); await assertLayout(page, 'login'); await shot(page, `${vp.name}-login`); });
@@ -183,8 +205,8 @@ await check('login is Google-only; an unlisted Google account is refused', async
 await login(page, 'judge@demo.test');
 
 await check('judge nav shows Judge but not Host/Practice/My stats', async () => {
-  const links = await page.$$eval('#nav a .nl', (a) => a.map((x) => x.textContent));
-  assert.deepEqual(links, ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Sample team', 'Resources', 'Help']);
+  assert.deepEqual(await tools(page), T('Referee'));
+  assert.deepEqual(await page.$$eval('#nav a .nl', (a) => a.map((x) => x.textContent)), ['Home', 'Practice', 'Match day', 'Learn']);
 });
 
 const expect = defaultState();
@@ -306,7 +328,7 @@ await check('judges cannot delete scores or touch teams/accounts', async () => {
 await page.evaluate(() => document.getElementById('signout').click());
 await login(page, 'coach@demo.test');
 await check('coach nav shows Practice, Team stats and My team only', async () => {
-  assert.deepEqual(await page.$$eval('#nav a .nl', (a) => a.map((x) => x.textContent)), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']);
+  assert.deepEqual(await tools(page), T());
 });
 await check('team can save a practice run (no signature needed) and sees it in stats', async () => {
   await goHash(page, 'practice');
@@ -451,7 +473,7 @@ await check('admin assigns an event host; host manages teams and builds + saves 
   assert.match(await text(page, '#a-users'), /coach@demo\.test[\s\S]*|Coach Casey/); assert.ok((await page.$$('#a-users .live-b')).length >= 1, 'host badge on people list');
   await page.evaluate(() => document.getElementById('signout').click());
   await login(page, 'host@demo.test');
-  assert.deepEqual(await page.$$eval('#nav a .nl', (a) => a.map((x) => x.textContent)), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Event', 'Sample team', 'Resources', 'Help']);
+  assert.deepEqual(await tools(page), T('Referee', 'Run event'));
   await goHash(page, 'event');
   assert.match(await text(page, '#ev'), /Season Opener/);
   assert.equal(await page.$('#e-sel'), null, 'host of one event sees only that event');
@@ -514,7 +536,7 @@ await check('team password sign-in (demo): members join with number + password, 
   await join('4201', 'wrong1'); assert.match(await text(page, '#lg-err'), /don’t match/);
   await join('4201', '424242', 'Sam');
   assert.equal(await page.evaluate(() => location.hash), '#/team');
-  assert.deepEqual(await page.$$eval('#nav a .nl', (a) => a.map((x) => x.textContent)), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Teams', 'Sample team', 'Resources', 'Help']);
+  assert.deepEqual(await tools(page), T());
   await tap(page, '#td-practice'); await page.waitForSelector('#sc-equip'); await tap(page, '#sc-equip'); await tap(page, '#sc-submit'); await page.waitForSelector('.toast.ok');
   await goHash(page, 'stats'); assert.match(await text(page, '#st'), /Sam/, 'their name is on the run in the shared team history');
   await goHash(page, 'team'); assert.equal(await page.$('#t-add'), null);
@@ -538,17 +560,17 @@ await check('team password sign-in (demo): members join with number + password, 
   await join('4201', 'robots2026'); assert.equal(await page.evaluate(() => location.hash), '#/team');
   await page.evaluate(() => document.getElementById('signout').click());
 });
-await check('coach who is also a host: coach pages + host pages, phone bar = 4 tabs + More, nothing leaks to other events', async () => {
+await check('coach who is also a host: coach pages + host pages, phone bar = 4 tabs (no More), nothing leaks to other events', async () => {
   await page.evaluate(() => document.getElementById('signout').click());
   await login(page, 'cohost@demo.test');
-  assert.deepEqual(await page.$$eval('#nav a .nl', (a) => a.map((x) => x.textContent)), ['Standings', 'Schedule', 'Scoring tool', 'Timer', 'Referee', 'Teams', 'Event', 'Sample team', 'Resources', 'Help']);
-  assert.equal(await page.$$eval('#nav > a', (a) => a.length), 4); assert.ok(await page.$('#nav-more'));
+  assert.deepEqual(await tools(page), T('Referee', 'Run event'));
+  assert.equal(await page.$$eval('#nav > a', (a) => a.length), 4); assert.equal(await page.$('#nav-more'), null, 'no More menu');
   assert.match(await text(page, '#who'), /host/i);
   const box = await page.$eval('#nav', (e) => { const r = e.getBoundingClientRect(); return { bottom: r.bottom, h: innerHeight, items: [...e.children].filter((c) => c.tagName !== 'DIV').map((c) => c.getBoundingClientRect().width) }; });
   assert.ok(Math.abs(box.bottom - box.h) < 2, 'tab bar is pinned to the bottom of the screen'); assert.ok(box.items.every((w) => w >= 60), 'each tab is at least 60px wide: ' + box.items);
 
 
-  await tap(page, '#nav a[href="#/event"]'); await page.waitForSelector('#ev');
+  await goHash(page, 'matchday'); await tap(page, '.tool[data-tool="event"]'); await page.waitForSelector('#ev');
   assert.match(await text(page, '#ev'), /Season Opener/); assert.equal(await page.$('#e-sel'), null, 'only the event they host');
   await goHash(page, 'team'); assert.ok(await page.$('#t-add'), 'keeps coach powers');
   await goHash(page, 'practice'); assert.ok(await page.$('#sc-submit'), 'can submit practice runs for their team');

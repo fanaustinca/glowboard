@@ -168,4 +168,12 @@ test('practice: team-scoped — only that team’s members (and admins) read, cr
   assert.match(allow(b, 'update')[0], /onTeam\(resource\.data\.teamId\)[\s\S]*request\.resource\.data\.teamId == resource\.data\.teamId[\s\S]*uid == resource\.data\.uid/);
   assert.ok(!/myTeam\(/.test(code), 'team membership comes only from the roster / team-password docs, never from the access role label');
 });
+test('run planner: plans + votes are team-only; only coaches choose; one vote doc per member', () => {
+  const b = block('plans'), v = block('planVotes');
+  assert.match(allow(b, 'read')[0], /isAdmin\(\) \|\| onTeam\(resource\.data\.teamId\)/);
+  assert.match(allow(b, 'create')[0], /createdBy == request\.auth\.uid/); assert.match(allow(b, 'create')[0], /get\('chosen', false\) == false/);
+  assert.match(allow(b, 'update')[0], /coachOf\(resource\.data\.teamId\)/);
+  assert.match(allow(v, 'create')[0], /vid == request\.resource\.data\.teamId \+ '__' \+ request\.auth\.uid/);
+  for (const c of ['plans', 'planVotes']) assert.ok(!allow(block(c), 'read').includes('true'), c + ' not public');
+});
 console.log(`\n${passed} rules checks passed`);
